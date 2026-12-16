@@ -3,6 +3,10 @@ title: Installation and setup
 weight: 5
 ---
 
+## Upgrading to v0.1.3
+
+This version requires Laravel Go v0.4.0 or newer. Follow the framework's [upgrade guide](https://github.com/laravel/go-framework/blob/v0.4.0/docs/upgrade.md) when upgrading an application.
+
 ## Upgrading to v0.1.2
 
 This version requires Laravel Go v0.2.0 or newer. Custom implementations of `backup.Disk` must rename their `Metadata` method to `Stat`, matching Laravel's `storage.Disk`. The arguments and return values are unchanged.
