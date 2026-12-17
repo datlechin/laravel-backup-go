@@ -75,6 +75,16 @@ func (s *Service) Statuses(ctx context.Context, profile string) ([]Status, error
 	return active.statuses(ctx)
 }
 
+// Disk resolves the named disk as the profile's backups, cleanups and monitor
+// do, to read or delete an archive that Statuses lists.
+func (s *Service) Disk(ctx context.Context, profile, name string) (Disk, error) {
+	active, err := s.configured(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	return active.config.ResolveDisk(ctx, name)
+}
+
 func (s *Service) statuses(ctx context.Context) ([]Status, error) {
 	var statuses []Status
 	for _, monitor := range s.config.Monitors {

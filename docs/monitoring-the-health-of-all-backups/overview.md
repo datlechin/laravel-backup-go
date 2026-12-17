@@ -67,3 +67,15 @@ laravel backup:list
 ```
 
 The Go command prints JSON with names, disks, reachability, backup dates, sizes and failed checks rather than a table.
+
+In code, `Service.Statuses` returns the same listing. To read or delete a listed archive, resolve its disk with `Service.Disk`, which applies `Config.ResolveDisk` and the configuration profile as the commands do:
+
+```go
+disk, err := backup.From(ctx).Disk(ctx, "", status.Disk)
+if err != nil {
+    return err
+}
+return disk.Delete(ctx, status.Backups[0].Path)
+```
+
+The default `ResolveDisk` returns Laravel's `*storage.Disk`, so you can also stream an archive with its `ReadStream` method or send it from a handler with `web.DiskDownload(disk.(*storage.Disk), path, "")`.
