@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"flag"
 	"time"
 
-	"go.laravel.com/cache"
 	"go.laravel.com/console"
 )
 
@@ -80,12 +80,10 @@ func (c *command) Run(ctx context.Context, output *console.Console) error {
 		}
 		return err
 	}
-	if !c.isolated {
-		return run(ctx)
-	}
-	acquired, err := cache.Lock("spatie.backup", 24*time.Hour).Run(ctx, run)
-	if err == nil && !acquired {
+	err := isolate(ctx, c.isolated, run)
+	if errors.Is(err, ErrBusy) {
 		output.Line("Another backup command is already running")
+		return nil
 	}
 	return err
 }

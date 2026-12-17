@@ -17,6 +17,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/storage"
@@ -26,6 +27,7 @@ var (
 	ErrInvalidConfig = errors.New("backup: invalid configuration")
 	ErrNoFiles       = errors.New("backup: no files to back up")
 	ErrUnhealthy     = errors.New("backup: unhealthy destinations")
+	ErrBusy          = errors.New("backup: another backup operation holds the lock")
 )
 
 // Disk is the storage boundary shared by backup, cleanup and monitoring.
@@ -234,6 +236,8 @@ type RunOptions struct {
 	Timeout              time.Duration
 	Tries                int
 	Profile              string
+	// Isolated takes the lock that --isolated takes, returning ErrBusy while another operation holds it.
+	Isolated bool
 }
 
 type Report struct {
@@ -265,19 +269,34 @@ func (s *Service) Run(ctx context.Context, options RunOptions) (Report, error) {
 		tries = options.Tries
 	}
 	var report Report
-	err = retry(ctx, tries, active.config.RetryDelay, func() error {
-		var failure error
-		if active.config.Run != nil {
-			report, failure = active.config.Run(ctx, active, options)
-		} else {
-			report, failure = active.run(ctx, options)
+	err = isolate(ctx, options.Isolated, func(ctx context.Context) error {
+		err := retry(ctx, tries, active.config.RetryDelay, func() error {
+			var failure error
+			if active.config.Run != nil {
+				report, failure = active.config.Run(ctx, active, options)
+			} else {
+				report, failure = active.run(ctx, options)
+			}
+			return failure
+		})
+		if err != nil {
+			err = errors.Join(err, active.emit(ctx, BackupHasFailed{Err: err, BackupName: active.config.Name}, options.DisableNotifications))
 		}
-		return failure
+		return err
 	})
-	if err != nil {
-		err = errors.Join(err, active.emit(ctx, BackupHasFailed{Err: err, BackupName: active.config.Name}, options.DisableNotifications))
-	}
 	return report, err
+}
+
+// One lock covers every backup operation, so a backup and a cleanup never run at once.
+func isolate(ctx context.Context, isolated bool, operate func(context.Context) error) error {
+	if !isolated {
+		return operate(ctx)
+	}
+	acquired, err := cache.Lock("spatie.backup", 24*time.Hour).Run(ctx, operate)
+	if err == nil && !acquired {
+		return ErrBusy
+	}
+	return err
 }
 
 func (s *Service) run(ctx context.Context, options RunOptions) (Report, error) {

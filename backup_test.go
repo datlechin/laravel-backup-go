@@ -336,3 +336,35 @@ func TestIsolatedCommandsRespectAndReleaseTheLock(t *testing.T) {
 	}
 	lock.Release(client.Context())
 }
+
+func TestIsolatedOperationsFromCodeShareTheCommandsLock(t *testing.T) {
+	failures := 0
+	client, root := newApp(t, nil, laravel.ListenAtDispatch(func(context.Context, backup.BackupHasFailed) error { failures++; return nil }))
+	write(t, filepath.Join(root, "source", "file"), "value")
+	ctx := client.Context()
+	service := backup.From(ctx)
+	lock := cache.Lock("spatie.backup", time.Hour)
+	if ok, err := lock.Acquire(ctx); !ok || err != nil {
+		t.Fatalf("lock = %v %v", ok, err)
+	}
+	if _, err := service.Run(ctx, backup.RunOptions{Isolated: true}); !errors.Is(err, backup.ErrBusy) {
+		t.Fatalf("isolated run beside a command = %v", err)
+	}
+	if err := service.Clean(ctx, backup.CleanOptions{Isolated: true}); !errors.Is(err, backup.ErrBusy) {
+		t.Fatalf("isolated cleanup beside a command = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "destination")); !os.IsNotExist(err) || failures != 0 {
+		t.Fatalf("a busy run wrote a backup or failed: %v, %d failures", err, failures)
+	}
+	if _, err := lock.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	report, err := service.Run(ctx, backup.RunOptions{Isolated: true})
+	if err != nil || !reflect.DeepEqual(report.Destinations, []string{"local"}) {
+		t.Fatalf("isolated run = %+v, %v", report, err)
+	}
+	if ok, err := lock.Acquire(ctx); !ok || err != nil {
+		t.Fatalf("run did not release lock: %v %v", ok, err)
+	}
+	lock.Release(ctx)
+}

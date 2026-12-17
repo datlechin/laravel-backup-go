@@ -156,6 +156,8 @@ type CleanOptions struct {
 	Profile              string
 	DisableNotifications bool
 	Tries                int
+	// Isolated takes the lock that --isolated takes, returning ErrBusy while another operation holds it.
+	Isolated bool
 }
 
 func (s *Service) Clean(ctx context.Context, options CleanOptions) error {
@@ -170,11 +172,13 @@ func (s *Service) Clean(ctx context.Context, options CleanOptions) error {
 	if options.Tries > 0 {
 		tries = options.Tries
 	}
-	return retry(ctx, tries, active.config.CleanupRetryDelay, func() error {
-		if active.config.Clean != nil {
-			return active.config.Clean(ctx, active, options.DisableNotifications)
-		}
-		return active.clean(ctx, options.DisableNotifications)
+	return isolate(ctx, options.Isolated, func(ctx context.Context) error {
+		return retry(ctx, tries, active.config.CleanupRetryDelay, func() error {
+			if active.config.Clean != nil {
+				return active.config.Clean(ctx, active, options.DisableNotifications)
+			}
+			return active.clean(ctx, options.DisableNotifications)
+		})
 	})
 }
 
