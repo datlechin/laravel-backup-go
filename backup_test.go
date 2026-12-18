@@ -2,10 +2,12 @@ package backup_test
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -313,6 +315,62 @@ func TestContinueOnFailureAndCancellationCleanTemporaryFiles(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(root, "temporary"))
 	if len(entries) != 0 {
 		t.Fatalf("temporary files remain: %v", entries)
+	}
+}
+
+func TestDiskReachesTheArchivesThatStatusesLists(t *testing.T) {
+	resolved, other := t.TempDir(), t.TempDir()
+	diskAt := func(root string) func(context.Context, string) (backup.Disk, error) {
+		return func(ctx context.Context, _ string) (backup.Disk, error) {
+			return storage.Build(ctx, config.LocalDisk{Root: root})
+		}
+	}
+	client, root := newApp(t, func(cfg *backup.Config) {
+		cfg.Disks = []string{"backups"}
+		cfg.ResolveDisk = diskAt(resolved)
+		cfg.Profiles = map[string]func(*backup.Config){"other": func(cfg *backup.Config) { cfg.ResolveDisk = diskAt(other) }}
+	})
+	write(t, filepath.Join(root, "source", "file"), "value")
+	ctx := client.Context()
+	service := backup.From(ctx)
+	if _, err := service.Run(ctx, backup.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	statuses, err := service.Statuses(ctx, "")
+	if err != nil || len(statuses) != 1 || len(statuses[0].Backups) != 1 {
+		t.Fatalf("statuses = %+v, %v", statuses, err)
+	}
+	listed := statuses[0].Backups[0]
+	disk, err := service.Disk(ctx, "", statuses[0].Disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := disk.(*storage.Disk).ReadStream(ctx, listed.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file)
+	file.Close()
+	stored, _ := os.ReadFile(filepath.Join(resolved, filepath.FromSlash(listed.Path)))
+	if err != nil || len(data) == 0 || !bytes.Equal(data, stored) {
+		t.Fatalf("read %d bytes of the %d stored: %v", len(data), len(stored), err)
+	}
+	elsewhere, err := service.Disk(ctx, "other", statuses[0].Disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := elsewhere.Stat(ctx, listed.Path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the other profile's disk holds %s: %v", listed.Path, err)
+	}
+	if err := disk.Delete(ctx, listed.Path); err != nil {
+		t.Fatal(err)
+	}
+	statuses, err = service.Statuses(ctx, "")
+	if err != nil || !statuses[0].Reachable || len(statuses[0].Backups) != 0 {
+		t.Fatalf("statuses after delete = %+v, %v", statuses, err)
+	}
+	if _, err := service.Disk(ctx, "missing", "backups"); !errors.Is(err, backup.ErrInvalidConfig) {
+		t.Fatalf("unknown profile = %v", err)
 	}
 }
 
