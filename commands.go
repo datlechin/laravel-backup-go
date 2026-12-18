@@ -55,7 +55,9 @@ func (c *command) Flags(flags *flag.FlagSet) {
 }
 
 func (c *command) Run(ctx context.Context, output *console.Console) error {
+	started := false
 	run := func(ctx context.Context) error {
+		started = true
 		service := From(ctx)
 		var value any
 		var err error
@@ -81,7 +83,7 @@ func (c *command) Run(ctx context.Context, output *console.Console) error {
 		return err
 	}
 	err := isolate(ctx, c.isolated, run)
-	if errors.Is(err, ErrBusy) {
+	if !started && errors.Is(err, ErrBusy) {
 		output.Line("Another backup command is already running")
 		return nil
 	}

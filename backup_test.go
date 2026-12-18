@@ -368,3 +368,91 @@ func TestIsolatedOperationsFromCodeShareTheCommandsLock(t *testing.T) {
 	}
 	lock.Release(ctx)
 }
+
+func TestCommandsPropagateBusyErrorsFromCustomOperations(t *testing.T) {
+	client, _ := newApp(t, func(cfg *backup.Config) {
+		cfg.Run = func(context.Context, *backup.Service, backup.RunOptions) (backup.Report, error) {
+			return backup.Report{}, fmt.Errorf("custom backup: %w", backup.ErrBusy)
+		}
+		cfg.Clean = func(context.Context, *backup.Service, bool) error {
+			return fmt.Errorf("custom cleanup: %w", backup.ErrBusy)
+		}
+	})
+	for _, command := range []string{"backup:run", "backup:clean"} {
+		for _, flags := range []string{"", " --isolated"} {
+			client.Command(command + flags).AssertFailed()
+		}
+	}
+}
+
+func TestIsolatedOperationsHoldTheLockAcrossRetriesAndReleaseOnFailure(t *testing.T) {
+	for _, operation := range []string{"run", "clean"} {
+		for _, canceled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/canceled=%v", operation, canceled), func(t *testing.T) {
+				entered := make(chan struct{})
+				release := make(chan struct{})
+				failure := errors.New("operation failed")
+				attempts := 0
+				run := func(ctx context.Context) error {
+					attempts++
+					if attempts == 1 {
+						close(entered)
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					if _, err := backup.From(ctx).Run(ctx, backup.RunOptions{Isolated: true}); !errors.Is(err, backup.ErrBusy) {
+						return fmt.Errorf("retry lost lock: %v", err)
+					}
+					return failure
+				}
+				client, _ := newApp(t, func(cfg *backup.Config) {
+					cfg.Run = func(ctx context.Context, _ *backup.Service, _ backup.RunOptions) (backup.Report, error) {
+						return backup.Report{}, run(ctx)
+					}
+					cfg.Clean = func(ctx context.Context, _ *backup.Service, _ bool) error { return run(ctx) }
+				})
+				ctx, cancel := context.WithTimeout(client.Context(), 5*time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					if operation == "run" {
+						_, err := backup.From(ctx).Run(ctx, backup.RunOptions{Isolated: true, Tries: 2})
+						done <- err
+						return
+					}
+					done <- backup.From(ctx).Clean(ctx, backup.CleanOptions{Isolated: true, Tries: 2})
+				}()
+				select {
+				case <-entered:
+				case <-ctx.Done():
+					t.Fatal("operation did not acquire lock")
+				}
+				if _, err := backup.From(ctx).Run(ctx, backup.RunOptions{Isolated: true}); !errors.Is(err, backup.ErrBusy) {
+					t.Errorf("concurrent run = %v", err)
+				}
+				if err := backup.From(ctx).Clean(ctx, backup.CleanOptions{Isolated: true}); !errors.Is(err, backup.ErrBusy) {
+					t.Errorf("concurrent cleanup = %v", err)
+				}
+				client.Command("backup:run --isolated").AssertSuccessful().AssertOutputContains("already running")
+				want, wantAttempts := failure, 2
+				if canceled {
+					cancel()
+					want, wantAttempts = context.Canceled, 1
+				} else {
+					close(release)
+				}
+				if err := <-done; !errors.Is(err, want) || attempts != wantAttempts {
+					t.Fatalf("operation = %v after %d attempts, want %v after %d", err, attempts, want, wantAttempts)
+				}
+				lock := cache.Lock("spatie.backup", time.Hour)
+				if ok, err := lock.Acquire(client.Context()); !ok || err != nil {
+					t.Fatalf("operation did not release lock: %v %v", ok, err)
+				}
+				lock.Release(client.Context())
+			})
+		}
+	}
+}

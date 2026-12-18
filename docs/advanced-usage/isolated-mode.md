@@ -36,4 +36,6 @@ func (job BackupJob) Handle(ctx context.Context) error {
 }
 ```
 
-`backup.CleanOptions` has the same `Isolated` field.
+`backup.CleanOptions` has the same `Isolated` field. Isolation is opt-in, so calls without it do not take the lock.
+
+The lock stays held across retries and is released when the operation finishes, including on errors or cancellation. A busy call does not dispatch `BackupHasFailed`. Commands that cannot acquire the lock still print "Another backup command is already running" and exit successfully.
