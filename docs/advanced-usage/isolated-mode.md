@@ -21,3 +21,21 @@ The following commands support the `--isolated` option:
 - `backup:clean`
 - `backup:monitor`
 - `backup:list`
+
+## Isolating a backup started from code
+
+A backup or cleanup that your own code starts, such as a queued job, can take the same lock. Set `Isolated` in its options. While a backup command or another isolated operation holds the lock, the call returns `backup.ErrBusy` without running:
+
+```go
+func (job BackupJob) Handle(ctx context.Context) error {
+    _, err := backup.From(ctx).Run(ctx, backup.RunOptions{Isolated: true})
+    if errors.Is(err, backup.ErrBusy) {
+        return nil
+    }
+    return err
+}
+```
+
+`backup.CleanOptions` has the same `Isolated` field. Isolation is opt-in, so calls without it do not take the lock.
+
+The lock stays held across retries and is released when the operation finishes, including on errors or cancellation. A busy call does not dispatch `BackupHasFailed`. Commands that cannot acquire the lock still print "Another backup command is already running" and exit successfully.
